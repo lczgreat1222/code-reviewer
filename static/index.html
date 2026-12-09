@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vllm-ascend PR 智能检视审核台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>PR 检视审核台</span>
+      </div>
+      <span id="repoBadge" class="pill pill-muted">vllm-project/vllm-ascend</span>
+      <span id="ghStatusPill" class="pill pill-warn">GitHub 未配置 Token</span>
+      <span id="llmStatusPill" class="pill pill-muted">LLM: 未配置</span>
+    </div>
+    <div class="topbar-right">
+      <div class="jump-box">
+        <input id="jumpPrInput" type="number" min="1" placeholder="直达 PR #号..." />
+        <button id="jumpPrBtn" class="btn btn-sm">打开</button>
+      </div>
+      <button id="openSettingsBtn" class="btn btn-secondary btn-sm">⚙ 设置</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left: PR List -->
+    <aside class="pane pane-left">
+      <div class="pane-header">
+        <div class="pane-title-row">
+          <h2>待检视 PR</h2>
+          <button id="refreshPrsBtn" class="btn btn-sm btn-secondary">↻ 刷新</button>
+        </div>
+        <div class="filter-bar">
+          <input id="searchInput" type="text" placeholder="搜索标题 / PR号 / 作者 / 标签..." />
+          <div class="filter-checks">
+            <label><input id="excludeDraftChk" type="checkbox" checked /> 排除 Draft</label>
+            <label><input id="excludeApprovedChk" type="checkbox" checked /> 排除已 Approve</label>
+          </div>
+        </div>
+        <div id="prListMeta" class="meta-line">点击刷新拉取 PR 列表</div>
+      </div>
+
+      <div id="prListContainer" class="pr-list"></div>
+
+      <div class="pane-footer pagination">
+        <button id="prevPageBtn" class="btn btn-sm btn-secondary" disabled>上一页</button>
+        <span id="pageIndicator" class="meta-line">第 1 页</span>
+        <button id="nextPageBtn" class="btn btn-sm btn-secondary">下一页</button>
+      </div>
+    </aside>
+
+    <!-- Center: PR Detail & Diff -->
+    <section class="pane pane-center">
+      <div id="emptyCenterState" class="empty-state">
+        <div class="empty-icon">🔍</div>
+        <h3>从左侧选择一个 PR，或在顶部输入 PR 号直达</h3>
+        <p>默认自动筛选 <strong>开启中（Open）</strong>、<strong>非 Draft</strong> 且 <strong>尚未 Approve</strong> 的 PR。</p>
+        <p>所有 AI 生成的意见都会先留在右侧供你修改、勾选与润色，确认后再以 <code>COMMENT</code> 方式一次性提交。</p>
+      </div>
+
+      <div id="prDetailView" class="pr-detail hidden">
+        <div class="pr-detail-header">
+          <div class="pr-title-wrap">
+            <h1 id="detailTitle"></h1>
+            <a id="detailGithubLink" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-secondary">在 GitHub 打开 ↗</a>
+          </div>
+          <div id="detailMeta" class="detail-meta"></div>
+          <details id="detailBodyBox" class="pr-desc-box">
+            <summary>查看 PR 描述</summary>
+            <pre id="detailBodyText" class="pr-desc-text"></pre>
+          </details>
+          <details id="detailHistoryBox" class="pr-desc-box hidden">
+            <summary id="detailHistorySummary">查看已有历史检视与讨论 (0)</summary>
+            <pre id="detailHistoryText" class="pr-desc-text"></pre>
+          </details>
+          <div id="fileSelectorBar" class="file-selector-bar"></div>
+        </div>
+
+        <div id="diffContainer" class="diff-container"></div>
+      </div>
+    </section>
+
+    <!-- Right: AI Review Workbench -->
+    <aside class="pane pane-right">
+      <div class="pane-header">
+        <div class="pane-title-row">
+          <h2>检视意见工作台</h2>
+          <span class="pill pill-info" title="本工具固定使用 COMMENT 事件提交，不会触发 Approve 或 Request changes">固定 COMMENT</span>
+        </div>
+
+        <div class="gen-controls">
+          <div class="control-row">
+            <label>语言
+              <select id="genLanguage">
+                <option value="en">English (开源仓推荐)</option>
+                <option value="zh">中文</option>
+              </select>
+            </label>
+            <label>口吻
+              <select id="genTone">
+                <option value="natural">自然工程师（推荐）</option>
+                <option value="concise">极简直接</option>
+                <option value="thorough">详尽严谨</option>
+              </select>
+            </label>
+          </div>
+          <input id="genExtraInput" type="text" placeholder="可选：额外关注点（如：重点看显存释放和流同步）" />
+          <div class="filter-checks">
+            <label title="将 PR 已有检视意见和有效讨论传给模型，避免重复提出相同问题">
+              <input id="includeHistoryChk" type="checkbox" checked /> 参考历史评论（避重）
+            </label>
+            <label title="拉取改动文件在 head commit 的源码，补全函数/类上下文以减少误报">
+              <input id="includeContextChk" type="checkbox" checked /> 补全周边代码上下文
+            </label>
+          </div>
+          <div class="control-actions">
+            <button id="generateBtn" class="btn btn-primary" disabled>✨ AI 生成检视意见</button>
+            <button id="addManualCommentBtn" class="btn btn-secondary btn-sm" disabled>+ 手动新增</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="review-scroll">
+        <div id="genWarningBanner" class="banner banner-warn hidden"></div>
+        <div id="submitSuccessBanner" class="banner banner-success hidden"></div>
+
+        <div class="summary-section">
+          <div class="section-label-row">
+            <label for="reviewSummaryInput">整体总评（可选）</label>
+            <span class="hint">真人常留空，仅发代码行意见</span>
+          </div>
+          <textarea id="reviewSummaryInput" rows="2" placeholder="留空表示不发总评，或写一句简短说明（如 Left a few minor comments inline.）"></textarea>
+        </div>
+
+        <div class="comments-header-row">
+          <span id="commentsCountLabel">行内检视意见 (0)</span>
+          <div class="mini-actions">
+            <button id="selectAllCommentsBtn" class="link-btn">全选</button>
+            <button id="deselectAllCommentsBtn" class="link-btn">全不选</button>
+            <button id="clearCommentsBtn" class="link-btn danger-text">清空</button>
+          </div>
+        </div>
+
+        <div id="commentsList" class="comments-list">
+          <div class="empty-mini">选择 PR 后点击「AI 生成检视意见」，或在左侧 Diff 行号旁点 <code>+</code> 手动添加。</div>
+        </div>
+      </div>
+
+      <div class="pane-footer submit-footer">
+        <button id="dryRunBtn" class="btn btn-secondary btn-sm" disabled>预览提交内容</button>
+        <button id="submitReviewBtn" class="btn btn-success" disabled>🚀 提交 COMMENT Review</button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>系统设置（仅保存在本机 data/config.json）</h3>
+        <button id="closeSettingsBtn" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body settings-grid">
+        <section class="settings-card">
+          <h4>GitHub 配置</h4>
+          <label>目标 Owner
+            <input id="cfgGithubOwner" type="text" placeholder="vllm-project" />
+          </label>
+          <label>目标 Repo
+            <input id="cfgGithubRepo" type="text" placeholder="vllm-ascend" />
+          </label>
+          <label>GitHub Personal Access Token（需 public_repo 权限）
+            <input id="cfgGithubToken" type="password" placeholder="ghp_... 或 github_pat_..." />
+          </label>
+          <div class="inline-row">
+            <button id="testGithubBtn" class="btn btn-sm btn-secondary">测试 GitHub 连接</button>
+            <span id="testGithubResult" class="meta-line"></span>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <h4>OpenAI 兼容大模型配置</h4>
+          <label>API Base URL
+            <input id="cfgLlmBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
+          </label>
+          <label>API Key
+            <input id="cfgLlmApiKey" type="password" placeholder="sk-..." />
+          </label>
+          <label>模型名称（Model）
+            <input id="cfgLlmModel" type="text" placeholder="gpt-4o-mini / deepseek-chat / qwen-max..." />
+          </label>
+          <div class="two-col">
+            <label>Temperature
+              <input id="cfgLlmTemp" type="number" step="0.1" min="0" max="2" />
+            </label>
+            <label>Max Tokens
+              <input id="cfgLlmMaxTokens" type="number" step="256" min="256" max="32768" />
+            </label>
+          </div>
+          <div class="inline-row">
+            <button id="testLlmBtn" class="btn btn-sm btn-secondary">测试大模型连通性</button>
+            <span id="testLlmResult" class="meta-line"></span>
+          </div>
+        </section>
+
+        <section class="settings-card span-2">
+          <h4>网络与高级选项</h4>
+          <div class="two-col">
+            <label>代理地址（可选，留空则跟随系统环境变量）
+              <input id="cfgProxyUrl" type="text" placeholder="http://127.0.0.1:7890" />
+            </label>
+            <label>单次最大 Diff 字符数
+              <input id="cfgMaxDiffChars" type="number" step="5000" min="5000" max="300000" />
+            </label>
+          </div>
+          <label class="checkbox-inline">
+            <input id="cfgLlmBypassProxy" type="checkbox" />
+            调用大模型时绕过代理（适合 GitHub 走代理、大模型走内网网关的场景）
+          </label>
+        </section>
+
+        <section class="settings-card span-2">
+          <div class="section-label-row">
+            <h4>系统 Prompt（真人化检视规则）</h4>
+            <button id="resetPromptBtn" class="link-btn">恢复默认 Prompt</button>
+          </div>
+          <textarea id="cfgSystemPrompt" rows="8"></textarea>
+        </section>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelSettingsBtn" class="btn btn-secondary">取消</button>
+        <button id="saveSettingsBtn" class="btn btn-primary">保存配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm / Dry-run Preview Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="confirmModalTitle">确认提交 Review</h3>
+        <button id="closeConfirmBtn" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmModalDesc" class="confirm-desc"></p>
+        <pre id="confirmPayloadPre" class="payload-preview"></pre>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelConfirmBtn" class="btn btn-secondary">取消</button>
+        <button id="executeSubmitBtn" class="btn btn-success">确认提交到 GitHub（COMMENT）</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
